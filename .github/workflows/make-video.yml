@@ -3,10 +3,18 @@ name: Make avatar video
 on:
   workflow_dispatch:
     inputs:
+      script_text:
+        description: "Paste your script here (leave empty to use the file below)"
+        required: false
+        default: ""
       script_file:
-        description: "Script file in the repo"
+        description: "File NAME only, e.g. script.txt (do not paste the script here)"
         required: true
         default: "script.txt"
+      max_clips:
+        description: "Safety limit: most 8-second clips allowed in one video"
+        required: true
+        default: "12"
       outfit_mode:
         description: "Change outfit every clip, or one outfit per full video"
         type: choice
@@ -52,6 +60,8 @@ jobs:
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SCRIPT_FILE: ${{ inputs.script_file }}
+          SCRIPT_TEXT: ${{ inputs.script_text }}
+          MAX_CLIPS: ${{ inputs.max_clips }}
           OUTFIT_MODE: ${{ inputs.outfit_mode }}
           ASPECT_RATIO: ${{ inputs.aspect_ratio }}
           DRY_RUN: ${{ inputs.dry_run }}
