@@ -1,0 +1,70 @@
+name: Make avatar video
+
+on:
+  workflow_dispatch:
+    inputs:
+      script_file:
+        description: "Script file in the repo"
+        required: true
+        default: "script.txt"
+      outfit_mode:
+        description: "Change outfit every clip, or one outfit per full video"
+        type: choice
+        default: per_clip
+        options:
+          - per_clip
+          - per_video
+      aspect_ratio:
+        description: "Video shape (16:9 is the safe choice with face photos)"
+        type: choice
+        default: "16:9"
+        options:
+          - "16:9"
+          - "9:16"
+      dry_run:
+        description: "Only show the clip plan, no generation, no cost"
+        type: boolean
+        default: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+
+      - name: Generate video
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SCRIPT_FILE: ${{ inputs.script_file }}
+          OUTFIT_MODE: ${{ inputs.outfit_mode }}
+          ASPECT_RATIO: ${{ inputs.aspect_ratio }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: python make_video.py
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: avatar-video
+          path: |
+            output/final_video.mp4
+            output/clips/*.mp4
+            output/plan.json
+          if-no-files-found: ignore
+          retention-days: 14
