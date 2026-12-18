@@ -9,12 +9,15 @@ Folder layout in your repo:
   make_video.py      this file
 """
 import json
+import base64
 import mimetypes
 import os
 import re
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from pathlib import Path
 
 # ----------------------------- settings (all overridable by env) -----------------------------
@@ -164,7 +167,27 @@ def load_outfits():
     return DEFAULT_OUTFITS
 
 
-def load_reference_images(types):
+API_BASE = "https://generativelanguage.googleapis.com/v1beta"
+API_KEY = os.environ.get("GEMINI_API_KEY", "")
+REF_STYLE = os.getenv("REF_STYLE", "bytes")  # how face photos are packed into the request
+
+
+def api_call(url, body=None, timeout=120):
+    """Tiny helper: GET (no body) or POST (JSON body) to the Gemini API. Returns parsed JSON."""
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data is not None else "GET")
+    req.add_header("x-goog-api-key", API_KEY)
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:800]
+        raise RuntimeError(f"HTTP {e.code} from Google: {detail}") from None
+
+
+def load_reference_images():
     files = sorted(
         p for p in AVATAR_DIR.glob("*") if p.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp"}
     )[:3]
@@ -173,54 +196,79 @@ def load_reference_images(types):
     refs = []
     for f in files:
         mime = mimetypes.guess_type(f.name)[0] or "image/jpeg"
-        refs.append(
-            types.VideoGenerationReferenceImage(
-                image=types.Image(image_bytes=f.read_bytes(), mime_type=mime),
-                reference_type="asset",
-            )
-        )
+        refs.append((mime, base64.b64encode(f.read_bytes()).decode("ascii")))
     print(f"Using {len(refs)} reference photo(s): {[f.name for f in files]}")
     return refs
 
 
-def generate_clip(client, types, prompt, refs, out_path):
+def build_body(prompt, refs, style):
+    if style == "bytes":
+        def pack(mime, b64):
+            return {"bytesBase64Encoded": b64, "mimeType": mime}
+    else:
+        def pack(mime, b64):
+            return {"inlineData": {"mimeType": mime, "data": b64}}
+    return {
+        "instances": [{
+            "prompt": prompt,
+            "referenceImages": [{"image": pack(m, b), "referenceType": "asset"} for m, b in refs],
+        }],
+        "parameters": {
+            "aspectRatio": ASPECT,
+            "resolution": RESOLUTION,
+            "durationSeconds": CLIP_SECONDS,
+            "personGeneration": PERSON_GEN,
+        },
+    }
+
+
+def generate_clip(prompt, refs, out_path):
+    style = REF_STYLE
     last_err = None
     for attempt in range(1, RETRIES + 1):
         try:
-            op = client.models.generate_videos(
-                model=MODEL,
-                prompt=prompt,
-                config=types.GenerateVideosConfig(
-                    reference_images=refs,
-                    aspect_ratio=ASPECT,
-                    resolution=RESOLUTION,
-                    duration_seconds=CLIP_SECONDS,
-                    person_generation=PERSON_GEN,
-                    number_of_videos=1,
-                ),
-            )
+            url = f"{API_BASE}/models/{MODEL}:predictLongRunning"
+            try:
+                op = api_call(url, build_body(prompt, refs, style))
+            except RuntimeError as e:
+                # If Google rejects the photo format, try the other format once.
+                if "HTTP 400" in str(e) and re.search(r"Invalid JSON|Unknown name|inline|bytes", str(e), re.I):
+                    style = "inline" if style == "bytes" else "bytes"
+                    print(f"  photo format rejected, retrying with '{style}' format")
+                    op = api_call(url, build_body(prompt, refs, style))
+                else:
+                    raise
+
+            name = op["name"]
             deadline = time.time() + 15 * 60
-            while not op.done:
+            while not op.get("done"):
                 if time.time() > deadline:
                     raise TimeoutError("Veo took longer than 15 minutes")
                 time.sleep(10)
-                op = client.operations.get(op)
+                op = api_call(f"{API_BASE}/{name}")
 
-            resp = op.response
-            if not resp or not resp.generated_videos:
-                reasons = getattr(resp, "rai_media_filtered_reasons", None)
-                raise RuntimeError(f"Veo returned no video (blocked by safety filter?) {reasons}")
+            if "error" in op:
+                raise RuntimeError(f"HTTP 400 Veo error: {op['error']}")
+            resp = op.get("response", {}).get("generateVideoResponse", {})
+            samples = resp.get("generatedSamples") or []
+            if not samples:
+                reasons = resp.get("raiMediaFilteredReasons") or resp
+                raise RuntimeError(f"HTTP 400 No video returned (blocked by safety filter?): {reasons}")
 
-            video = resp.generated_videos[0]
-            client.files.download(file=video.video)
-            video.video.save(str(out_path))
+            req = urllib.request.Request(samples[0]["video"]["uri"])
+            req.add_header("x-goog-api-key", API_KEY)
+            with urllib.request.urlopen(req, timeout=300) as r, open(out_path, "wb") as f:
+                f.write(r.read())
             return
         except Exception as e:  # noqa: BLE001
             last_err = e
             print(f"  attempt {attempt}/{RETRIES} failed: {e}")
+            # Request/permission/safety errors will not fix themselves, so stop right away.
+            if re.search(r"HTTP (400|401|403|404)", str(e)):
+                break
             if attempt < RETRIES:
                 time.sleep(20 * attempt)
-    raise RuntimeError(f"Clip failed after {RETRIES} attempts: {last_err}")
+    raise RuntimeError(f"Clip failed: {last_err}")
 
 
 def stitch(clip_paths, final_path):
@@ -284,11 +332,9 @@ def main():
         print("\nDRY RUN: nothing was generated and nothing was charged.")
         return
 
-    from google import genai
-    from google.genai import types
-
-    client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
-    refs = load_reference_images(types)
+    if not API_KEY:
+        sys.exit("GEMINI_API_KEY secret is missing. Add it in repo Settings > Secrets and variables > Actions.")
+    refs = load_reference_images()
 
     clip_paths = []
     for p in plan:
@@ -298,7 +344,7 @@ def main():
             print(f"\nClip {p['clip']} already exists, skipping.")
             continue
         print(f"\nGenerating clip {p['clip']}/{len(plan)} ...")
-        generate_clip(client, types, p["prompt"], refs, out_path)
+        generate_clip(p["prompt"], refs, out_path)
         print(f"  saved {out_path}")
 
     final_path = OUT / "final_video.mp4"
