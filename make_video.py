@@ -22,7 +22,8 @@ MODEL = os.getenv("VEO_MODEL", "veo-3.1-generate-preview")
 ASPECT = os.getenv("ASPECT_RATIO", "16:9")          # reference photos currently work with 16:9
 RESOLUTION = os.getenv("RESOLUTION", "720p")        # 720p or 1080p
 PERSON_GEN = os.getenv("PERSON_GENERATION", "allow_adult")
-SCRIPT_FILE = os.getenv("SCRIPT_FILE") or "script.txt"
+SCRIPT_FILE = (os.getenv("SCRIPT_FILE") or "script.txt").strip()
+SCRIPT_TEXT = (os.getenv("SCRIPT_TEXT") or "").strip()  # script pasted straight into the run form
 AVATAR_DIR = Path(os.getenv("AVATAR_DIR", "avatar"))
 OUTFITS_FILE = Path(os.getenv("OUTFITS_FILE", "outfits.txt"))
 OUTFIT_MODE = os.getenv("OUTFIT_MODE", "per_clip")  # per_clip | per_video
@@ -235,13 +236,24 @@ def stitch(clip_paths, final_path):
     )
 
 
+def read_script():
+    """Pasted script text wins. Otherwise read the file. If the whole script was
+    pasted into the file-name box by mistake, notice that and use it as the script."""
+    if SCRIPT_TEXT:
+        print("Using the script text pasted into the run form.")
+        return SCRIPT_TEXT
+    if len(SCRIPT_FILE) > 120 or "[" in SCRIPT_FILE:
+        print("The file-name box contained the script itself, so using it as the script text.")
+        return SCRIPT_FILE
+    path = Path(SCRIPT_FILE)
+    if not path.is_file():
+        sys.exit(f"Script file '{SCRIPT_FILE}' not found in the repo.")
+    return path.read_text(encoding="utf-8")
+
+
 # ----------------------------- main -----------------------------
 def main():
-    script_path = Path(SCRIPT_FILE)
-    if not script_path.exists():
-        sys.exit(f"Script file '{SCRIPT_FILE}' not found.")
-
-    chunks = make_chunks(parse_script(script_path.read_text(encoding="utf-8")))
+    chunks = make_chunks(parse_script(read_script()))
     if not chunks:
         sys.exit("The script is empty.")
     if len(chunks) > MAX_CLIPS:
