@@ -1,0 +1,13 @@
+# Lines starting with # are ignored.
+# A [tag] stays active until you write the next [tag].
+# Tags you can use: neutral, happy, excited, sad, angry, serious, calm, whisper,
+# surprised, curious, laughing, funny, motivated, nervous (or invent your own, like [dramatic]).
+# Write the script in English.
+
+[excited] Hey everyone, welcome back to the channel! Today I have something really special for you.
+
+[serious] Most people waste hours every week doing the same boring tasks by hand. It does not have to be that way.
+
+[whisper] Here is a little secret that almost nobody talks about.
+
+[happy] Once you automate it, you get your time back, and that feels amazing. Let's get started!
